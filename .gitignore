@@ -1,0 +1,23 @@
+# Binários e artefatos de build
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+faaswitch
+bin/
+dist/
+build/
+
+# Testes e cobertura
+*.test
+*.out
+coverage.*
+
+# Ambiente e editores
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+.DS_Store
