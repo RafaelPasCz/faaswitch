@@ -14,6 +14,7 @@ const (
 	defaultManagerURL      = "http://localhost:8080"
 	defaultAgentPort       = 8081
 	defaultRefreshInterval = Duration(15 * time.Second)
+	defaultRuntimeInterval = Duration(2 * time.Second)
 	defaultSyncInterval    = Duration(30 * time.Second)
 	defaultDevicePriority  = 1.0
 	defaultMaxCPU          = 80.0
@@ -91,65 +92,111 @@ const (
 	LayerCloud NodeLayer = "cloud"
 )
 
+// FunctionInstanceStatus representa o estado operacional de uma instância de função em um Device.
+type FunctionInstanceStatus string
+
+const (
+	InstanceStatusUnknown   FunctionInstanceStatus = "UNKNOWN"
+	InstanceStatusDeploying FunctionInstanceStatus = "DEPLOYING"
+	InstanceStatusIdle      FunctionInstanceStatus = "IDLE"
+	InstanceStatusExecuting FunctionInstanceStatus = "EXECUTING"
+	InstanceStatusStopped   FunctionInstanceStatus = "STOPPED"
+	InstanceStatusMissing   FunctionInstanceStatus = "MISSING"
+	InstanceStatusError     FunctionInstanceStatus = "ERROR"
+)
+
 // FaaSwitch mantém o estado global do roteador adaptativo e os clientes HTTP compartilhados.
 type FaaSwitch struct {
 	mu              sync.RWMutex
 	managerURL      string
 	refreshInterval Duration
+	runtimeInterval Duration
 	syncInterval    Duration
 	devices         map[int64]*Device
+	functions       map[int64]*Function
+	instances       map[int64]*FunctionInstance
 	managerClient   *http.Client
 	metricsClient   *http.Client
 	queryCPU        string
 	queryRAM        string
 }
 
+// Function representa uma definição abstrata de função sincronizada do catálogo do faas-manager.
+type Function struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	DockerImage string `json:"dockerImage"`
+	Runtime     string `json:"runtime"`
+}
+
+// FunctionInstance representa a associação entre uma Function e um Device sincronizada do faas-manager.
+type FunctionInstance struct {
+	ID                 int64                  `json:"id"`
+	FunctionID         int64                  `json:"functionId"`
+	FunctionName       string                 `json:"functionName"`
+	DeviceID           int64                  `json:"deviceId"`
+	Status             FunctionInstanceStatus `json:"status"`
+	DeployedAt         string                 `json:"deployedAt,omitempty"`
+	AgentReachable     bool                   `json:"agentReachable"`
+	Warm               bool                   `json:"warm"`
+	ActiveRequests     int                    `json:"activeRequests"`
+	RunningReplicas    int                    `json:"runningReplicas"`
+	TotalReplicas      int                    `json:"totalReplicas"`
+	MaxReplicas        int                    `json:"maxReplicas,omitempty"`
+	MaxConcurrency     int                    `json:"maxConcurrency,omitempty"`
+	IdleTimeoutSeconds int                    `json:"idleTimeoutSeconds,omitempty"`
+	LastUsedAt         time.Time              `json:"lastUsedAt,omitzero"`
+	RuntimeUpdatedAt   time.Time              `json:"runtimeUpdatedAt,omitzero"`
+}
+
 // Device representa um nó monitorado pelo FaaSwitch.
 type Device struct {
 	mu sync.RWMutex
 
-	ID               int64        `json:"id,omitempty"`
-	Name             string       `json:"deviceName"`
-	Layer            NodeLayer    `json:"layer,omitempty"`
-	IP               string       `json:"deviceIp"`
-	IsFunctionHost   bool         `json:"isFunctionHost"`
-	GatewayPort      int          `json:"gatewayPort,omitempty"`
-	PrometheusURL    string       `json:"prometheusApi"`
-	NodeExporterURL  string       `json:"nodeExporterUrl,omitempty"`
-	IsPrometheusHost bool         `json:"isPrometheusHost"`
-	PrometheusHostID *int64       `json:"prometheusHostId,omitempty"`
-	Priority         float64      `json:"priority"`
-	MaxCPU           float64      `json:"maxCpu"`
-	MaxRAM           float64      `json:"maxRam"`
-	MaxConcurrency   int          `json:"maxConcurrency"`
-	MinInterval      Duration     `json:"minInterval"`
-	CPUUse           float64      `json:"cpuUse"`
-	RAMUse           float64      `json:"ramUse"`
-	MetricsUpdatedAt time.Time    `json:"metricsUpdatedAt"`
-	Health           HealthStatus `json:"health"`
+	ID               int64                       `json:"id,omitempty"`
+	Name             string                      `json:"deviceName"`
+	Layer            NodeLayer                   `json:"layer,omitempty"`
+	IP               string                      `json:"deviceIp"`
+	IsFunctionHost   bool                        `json:"isFunctionHost"`
+	GatewayPort      int                         `json:"gatewayPort,omitempty"`
+	PrometheusURL    string                      `json:"prometheusApi"`
+	NodeExporterURL  string                      `json:"nodeExporterUrl,omitempty"`
+	IsPrometheusHost bool                        `json:"isPrometheusHost"`
+	PrometheusHostID *int64                      `json:"prometheusHostId,omitempty"`
+	Priority         float64                     `json:"priority"`
+	MaxCPU           float64                     `json:"maxCpu"`
+	MaxRAM           float64                     `json:"maxRam"`
+	MaxConcurrency   int                         `json:"maxConcurrency"`
+	MinInterval      Duration                    `json:"minInterval"`
+	CPUUse           float64                     `json:"cpuUse"`
+	RAMUse           float64                     `json:"ramUse"`
+	MetricsUpdatedAt time.Time                   `json:"metricsUpdatedAt"`
+	Health           HealthStatus                `json:"health"`
+	Instances        map[int64]*FunctionInstance `json:"instances,omitempty"`
 }
 
 // DeviceSnapshot representa uma cópia imutável e sem mutex de Device, segura para serialização JSON.
 type DeviceSnapshot struct {
-	ID               int64        `json:"id,omitempty"`
-	Name             string       `json:"deviceName"`
-	Layer            NodeLayer    `json:"layer,omitempty"`
-	IP               string       `json:"deviceIp"`
-	IsFunctionHost   bool         `json:"isFunctionHost"`
-	GatewayPort      int          `json:"gatewayPort,omitempty"`
-	PrometheusURL    string       `json:"prometheusApi"`
-	NodeExporterURL  string       `json:"nodeExporterUrl,omitempty"`
-	IsPrometheusHost bool         `json:"isPrometheusHost"`
-	PrometheusHostID *int64       `json:"prometheusHostId,omitempty"`
-	Priority         float64      `json:"priority"`
-	MaxCPU           float64      `json:"maxCpu"`
-	MaxRAM           float64      `json:"maxRam"`
-	MaxConcurrency   int          `json:"maxConcurrency"`
-	MinInterval      Duration     `json:"minInterval"`
-	CPUUse           float64      `json:"cpuUse"`
-	RAMUse           float64      `json:"ramUse"`
-	MetricsUpdatedAt time.Time    `json:"metricsUpdatedAt"`
-	Health           HealthStatus `json:"health"`
+	ID               int64                       `json:"id,omitempty"`
+	Name             string                      `json:"deviceName"`
+	Layer            NodeLayer                   `json:"layer,omitempty"`
+	IP               string                      `json:"deviceIp"`
+	IsFunctionHost   bool                        `json:"isFunctionHost"`
+	GatewayPort      int                         `json:"gatewayPort,omitempty"`
+	PrometheusURL    string                      `json:"prometheusApi"`
+	NodeExporterURL  string                      `json:"nodeExporterUrl,omitempty"`
+	IsPrometheusHost bool                        `json:"isPrometheusHost"`
+	PrometheusHostID *int64                      `json:"prometheusHostId,omitempty"`
+	Priority         float64                     `json:"priority"`
+	MaxCPU           float64                     `json:"maxCpu"`
+	MaxRAM           float64                     `json:"maxRam"`
+	MaxConcurrency   int                         `json:"maxConcurrency"`
+	MinInterval      Duration                    `json:"minInterval"`
+	CPUUse           float64                     `json:"cpuUse"`
+	RAMUse           float64                     `json:"ramUse"`
+	MetricsUpdatedAt time.Time                   `json:"metricsUpdatedAt"`
+	Health           HealthStatus                `json:"health"`
+	Instances        map[int64]*FunctionInstance `json:"instances,omitempty"`
 }
 
 // Snapshot retorna uma cópia isolada e livre de mutex do Device.
@@ -161,6 +208,15 @@ func (d *Device) Snapshot() DeviceSnapshot {
 	if d.PrometheusHostID != nil {
 		v := *d.PrometheusHostID
 		promHostIDCopy = &v
+	}
+
+	instCopies := make(map[int64]*FunctionInstance, len(d.Instances))
+	for fnID, inst := range d.Instances {
+		if inst == nil {
+			continue
+		}
+		instCopy := *inst
+		instCopies[fnID] = &instCopy
 	}
 
 	return DeviceSnapshot{
@@ -183,6 +239,7 @@ func (d *Device) Snapshot() DeviceSnapshot {
 		RAMUse:           d.RAMUse,
 		MetricsUpdatedAt: d.MetricsUpdatedAt,
 		Health:           d.Health,
+		Instances:        instCopies,
 	}
 }
 
@@ -205,6 +262,35 @@ type ManagerDevice struct {
 	MaxRAM           *float64 `json:"maxRam"`
 	MaxConcurrency   *int     `json:"maxConcurrency"`
 	MinInterval      Duration `json:"minInterval"`
+}
+
+// ManagerFunction espelha o DTO JSON retornado por GET /api/function/find-all no faas-manager.
+type ManagerFunction struct {
+	ID          int64  `json:"id"`
+	Active      *bool  `json:"active"`
+	Name        string `json:"name"`
+	DockerImage string `json:"dockerImage"`
+	Runtime     string `json:"runtime"`
+	SavedAt     string `json:"savedAt"`
+}
+
+// ManagerFunctionInstance espelha o DTO JSON retornado por GET /api/function-instances/find-all no faas-manager.
+type ManagerFunctionInstance struct {
+	ID                 int64           `json:"id"`
+	Active             *bool           `json:"active"`
+	Function           ManagerFunction `json:"function"`
+	Device             ManagerDevice   `json:"device"`
+	Status             string          `json:"status"`
+	DeployedAt         string          `json:"deployedAt"`
+	AgentReachable     *bool           `json:"agentReachable"`
+	Warm               *bool           `json:"warm"`
+	ActiveRequests     *int            `json:"activeRequests"`
+	RunningReplicas    *int            `json:"runningReplicas"`
+	TotalReplicas      *int            `json:"totalReplicas"`
+	MaxReplicas        *int            `json:"maxReplicas"`
+	MaxConcurrency     *int            `json:"maxConcurrency"`
+	IdleTimeoutSeconds *int            `json:"idleTimeoutSeconds"`
+	LastUsedAt         string          `json:"lastUsedAt"`
 }
 
 // PrometheusSample representa uma amostra individual retornada por /api/v1/query no Prometheus.
