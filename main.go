@@ -23,16 +23,26 @@ func main() {
 	fswitch := &FaaSwitch{
 		managerURL:      managerURL,
 		refreshInterval: Duration(1 * time.Second),
+		runtimeInterval: defaultRuntimeInterval,
 		syncInterval:    defaultSyncInterval,
 		devices:         make(map[int64]*Device),
+		functions:       make(map[int64]*Function),
+		instances:       make(map[int64]*FunctionInstance),
 		managerClient:   &http.Client{Timeout: 10 * time.Second},
 		metricsClient:   &http.Client{Timeout: 5 * time.Second},
 	}
 
 	if err := fswitch.syncDevices(ctx); err != nil {
-		log.Printf("-> [Sync] aviso no sync inicial: %v", err)
+		log.Printf("-> [Sync] aviso no sync inicial de dispositivos: %v", err)
+	}
+	if err := fswitch.syncFunctions(ctx); err != nil {
+		log.Printf("-> [Sync] aviso no sync inicial de funções: %v", err)
+	}
+	if err := fswitch.syncFunctionInstances(ctx); err != nil {
+		log.Printf("-> [Runtime] aviso na coleta inicial de instâncias: %v", err)
 	}
 
 	go fswitch.syncLoop(ctx)
+	go fswitch.runtimeLoop(ctx)
 	fswitch.monitorLoop(ctx)
 }
